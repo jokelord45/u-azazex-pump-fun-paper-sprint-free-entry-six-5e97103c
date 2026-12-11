@@ -10,7 +10,9 @@ lookback window:
   * depth: real SOL reserves already in the curve (so the 1%-of-reserve order
     cap still clears the 0.01 SOL round-trip guardrail) and growing.
 Candidates are ranked by a composite score; stake scales with score and depth
-but is hard-capped, so one rug is a small dent in the 10 SOL bankroll.
+but is hard-capped at ~0.03 SOL with at most 36 entries total: on the dev
+window every house pilot and looser variant of this bot lost heavily to fee
+drag from overtrading, so selectivity and small probes are the edge.
 Exits are mechanical: take-profit, stop-loss, trailing stop once in profit,
 reserve-collapse exit (real reserves draining = exits ahead of us), a
 stagnation exit, and a time stop. A coin is never re-entered after exit.
@@ -29,30 +31,31 @@ import makefun_bot  # noqa: E402
 SOL = makefun_bot.LAMPORTS_PER_SOL
 
 # --- entry filters ----------------------------------------------------------
-MIN_RESERVE = 3 * SOL          # real quote reserves before a coin is buyable
-MAX_RESERVE = 75 * SOL         # beyond this the remaining multiple is thin
+MIN_RESERVE = 10 * SOL          # real quote reserves before a coin is buyable
+MAX_RESERVE = 50 * SOL         # beyond this the remaining multiple is thin
 LOOKBACK_SLOTS = 375           # ~2.5 min at 2.5 slots/s
-MOM_MIN = 1.07                 # price up >= 7% over lookback
-MOM_MAX = 1.55                 # ...but not already vertical
+MOM_MIN = 1.20                 # price up >= 20% over lookback
+MOM_MAX = 1.45                 # ...but not already vertical
 PEAK_PROXIMITY = 0.93          # price within 7% of window peak (not rolling over)
-MIN_BUYERS = 4                 # distinct buyers in lookback
-MIN_FLOW_RATIO = 1.6           # buy quote volume / sell quote volume
-MIN_BUY_VOLUME = SOL // 2      # at least 0.5 SOL of buys in lookback
+MIN_BUYERS = 10                 # distinct buyers in lookback
+MIN_FLOW_RATIO = 4.0           # buy quote volume / sell quote volume
+MIN_BUY_VOLUME = 3 * SOL      # at least 3 SOL of buys in lookback
 
 # --- sizing -----------------------------------------------------------------
-STAKE_CAP = SOL // 5           # 0.20 SOL max per coin
+STAKE_CAP = SOL // 33  # ~0.03 SOL: many small probes, fee drag capped
+MAX_ENTRIES = 36       # stop opening new coins after this many entries
 STAKE_FLOOR = SOL // 50        # 0.02 SOL min (guardrail round trip is 0.01)
 SLIPPAGE_BPS = 1200
 
 # --- exits ------------------------------------------------------------------
-TAKE_PROFIT = 1.75             # +75% vs entry price
-STOP_LOSS = 0.68               # -32%
-TRAIL_ARM = 1.28               # trailing stop arms at +28%
-TRAIL_GIVEBACK = 0.82          # ...fires 18% below peak
-RESERVE_DROP = 0.72            # real reserves down 28% from held peak -> exit
-STAGNATION_SLOTS = 900         # ~6 min with < +2% -> exit, free the slot
+TAKE_PROFIT = 1.9             # +90% vs entry price
+STOP_LOSS = 0.65               # -35%
+TRAIL_ARM = 1.35               # trailing stop arms at +35%
+TRAIL_GIVEBACK = 0.78          # ...fires 22% below peak
+RESERVE_DROP = 0.65            # real reserves down 35% from held peak -> exit
+STAGNATION_SLOTS = 1500         # ~10 min with < +2% -> exit, free the slot
 STAGNATION_RATIO = 1.02
-TIME_STOP_SLOTS = 2100         # ~14 min hard cap per trade
+TIME_STOP_SLOTS = 2400         # ~16 min hard cap per trade
 
 # mint -> deque of (slot, price, real_reserve) samples inside the lookback
 samples = {}
@@ -130,9 +133,9 @@ def signals(mint, price):
 def pace_relaxation(state):
     """0 = strict, 1/2 = progressively looser floors to hit 20 round trips."""
     elapsed = state.slot - first_slot
-    if elapsed > 30000 and entries_made < 14:
+    if elapsed > 42000 and entries_made < 20:
         return 2
-    if elapsed > 15000 and entries_made < 10:
+    if elapsed > 30000 and entries_made < 12:
         return 1
     return 0
 
@@ -233,11 +236,13 @@ def on_batch(state, batch):
     ranked.sort(key=lambda item: (-item[0], item[1]))
 
     for score, mint in ranked:
+        if entries_made >= MAX_ENTRIES:
+            break
         if slots_free <= 0 or len(orders) >= caps["max_orders_per_batch"]:
             break
         cap = state.max_buy_lamports(mint)
         # Stake tier: stronger score -> nearer the cap; weak qualifiers probe.
-        tier = STAKE_CAP if score >= 0.55 else (SOL // 10 if score >= 0.35 else SOL // 20)
+        tier = STAKE_CAP if score >= 0.55 else SOL // 50
         amount = min(cap, tier)
         if amount < STAKE_FLOOR or free < amount + tx:
             continue
