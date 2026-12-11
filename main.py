@@ -70,7 +70,12 @@ entries_made = 0
 
 
 def price_of(curve):
+    # Guardrail: a drained/degenerate curve (either reserve <= 0) has no
+    # meaningful price; returning None keeps it out of entries and exits
+    # instead of dividing by zero or trading on a zero/negative quote.
     if curve is None or curve.virtual_token_reserves <= 0:
+        return None
+    if curve.virtual_quote_reserves <= 0:
         return None
     return curve.virtual_quote_reserves / curve.virtual_token_reserves
 
@@ -173,6 +178,11 @@ def on_batch(state, batch):
             }
         trade["peak"] = max(trade["peak"], price)
         trade["peak_reserve"] = max(trade["peak_reserve"], curve.real_quote_reserves)
+        if trade["entry_price"] <= 0:
+            # Defensive: never divide by a degenerate entry price; re-anchor
+            # to the current price so exits stay mechanical from here.
+            trade["entry_price"] = price
+            trade["peak"] = price
         ratio = price / trade["entry_price"]
         held = state.slot - trade["slot"]
         sell = (
